@@ -1,0 +1,43 @@
+{
+    "Version":  "1.0.5",
+    "CompilerSHA256":  "ECA02E6B15CDE93009A59A3D129D5A77FB5008F2E1CF62CF573B6737C747ECC3",
+    "StubSHA256":  "D2358678F79AE7B963B04B1D2E58F88F5BEDC104D3C7CA92D24605B67C13C600",
+    "IconSHA256":  "2089685E5E7D6E50DE24D340BCC0D4669ACF755C414BBEDA582E087EAC4A52AE",
+    "ReleaseFile":  "CE-Switch-v1.0.5-x64.exe",
+    "ReleaseSHA256":  "14058C7AD58FE013B1DC1DEA892B48EC5322566E9DE0B420298F1B922092335B",
+    "ReleaseBytes":  733184,
+    "Sources":  [
+                    {
+                        "Path":  "src/AppPreferences.cs",
+                        "SHA256":  "E06F82878661D8192B2C088FABD765DB8218DC941A13389D25FF0FC87718548B"
+                    },
+                    {
+                        "Path":  "src/AppText.cs",
+                        "SHA256":  "3DCAD678DAD2A80CDA364AA81D31FF7DDE7616C14D76234D17E5D8BD4494720D"
+                    },
+                    {
+                        "Path":  "src/BrowserPaths.cs",
+                        "SHA256":  "B00808692249E94B21611B2E261A1B6D4BB5104C72D80CFD623162B8FCE695EB"
+                    },
+                    {
+                        "Path":  "src/ConnectionSettings.cs",
+                        "SHA256":  "652DEA50F6216AB8EE97011A4EB5439EB88FD7C2D2FA2CC4168CD03F9725ED8E"
+                    },
+                    {
+                        "Path":  "src/Installation.cs",
+                        "SHA256":  "EB0A3E814633556933C4BDBB0CF1B56D72D098DC9377EEA73B5CC7570D909687"
+                    },
+                    {
+                        "Path":  "src/MainForm.cs",
+                        "SHA256":  "619D86640761E0D80B87953B098DA67230E15A3AF23B0259F7A890EA4E0DBCE3"
+                    },
+                    {
+                        "Path":  "src/Program.cs",
+                        "SHA256":  "E5E7D31DFF5C7254D0E6EF5714610D1A0258248D552E983D524406E6DF85AB22"
+                    },
+                    {
+                        "Path":  "src/SearchRouting.cs",
+                        "SHA256":  "7070EB6C626AD19EDB0C6B9C44417047D7766090E9A2AC91A3A9A680F5403AB6"
+                    }
+                ]
+}

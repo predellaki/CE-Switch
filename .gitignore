@@ -1,0 +1,32 @@
+# Local builds, release-upload copies, test evidence and machine state
+/artifacts/
+/dist/
+/probe/
+/tools/
+/CONTRACT.md
+**/bin/
+**/obj/
+*.exe
+*.dll
+*.pdb
+*.log
+*.etl
+*.dmp
+snapshot-test.xml
+state.xml
+backup.xml
+
+# Local credentials and editor state
+.env
+.env.*
+!.env.example
+*.pfx
+*.p12
+*.key
+*.pem
+.vs/
+.vscode/
+*.user
+*.suo
+Thumbs.db
+Desktop.ini
