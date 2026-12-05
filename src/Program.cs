@@ -9,8 +9,8 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("Windows 검색 브라우저")]
 [assembly: AssemblyDescription("Windows 웹 검색을 Chrome과 선택한 검색 엔진으로 연결하고 전체 연결을 원래대로 복구합니다.")]
-[assembly: AssemblyVersion("1.0.5.0")]
-[assembly: AssemblyFileVersion("1.0.5.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
 
 namespace SearchToChrome {
     internal static class Program {
@@ -21,14 +21,19 @@ namespace SearchToChrome {
                 if (args.Length > 0 && args[0] == "--route") return Route(args.Skip(1).ToArray());
                 if (args.Length > 0 && (args[0] == "--apply" || args[0] == "--restore")) {
                     bool apply=args[0]=="--apply";
-                    bool useGoogle=false;
-                    if ((apply?(args.Length!=3 && args.Length!=4):args.Length!=2) || args[1] != UserSid)
+                    bool useGoogle=false,blockEdgeUpdates=false;
+                    if ((apply?(args.Length<3 || args.Length>5):args.Length!=2) || args[1] != UserSid)
                         throw new InvalidOperationException(AppText.Text("설정을 시작한 Windows 계정으로 관리자 확인을 진행해 주세요.", "Approve administrator access using the Windows account that started this operation."));
-                    if(apply && args.Length==4 && !Boolean.TryParse(args[3],out useGoogle))
+                    if(apply && args.Length>=4 && !Boolean.TryParse(args[3],out useGoogle))
                         throw new InvalidOperationException(AppText.Text("Google 검색 옵션을 확인하지 못했습니다.", "The Google search option is invalid."));
+                    if(apply && args.Length==5 && !Boolean.TryParse(args[4],out blockEdgeUpdates))
+                        throw new InvalidOperationException(AppText.Text("Edge 업데이트 차단 옵션을 확인하지 못했습니다.", "The Edge update blocking option is invalid."));
                     if (!(new WindowsPrincipal(WindowsIdentity.GetCurrent())).IsInRole(WindowsBuiltInRole.Administrator))
                         throw new InvalidOperationException(AppText.Text("이 작업에는 관리자 권한이 필요합니다.", "Administrator access is required for this operation."));
-                    if (apply) ConnectionSettings.Apply(args[1], args[2],useGoogle);
+                    if (apply) {
+                        Installation.UpgradeIfNeeded(args[1]);
+                        ConnectionSettings.Apply(args[1], args[2],useGoogle,blockEdgeUpdates);
+                    }
                     else ConnectionSettings.Restore(args[1]);
                     return 0;
                 }

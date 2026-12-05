@@ -161,6 +161,11 @@ namespace SearchToChrome
             Check(AppText.Translate(failure) == "Applying the connection failed, and rollback is incomplete. The backup has been preserved. The Chrome executable could not be found. / Restore: The installation folder contains a file not owned by this tool: " + path, "nested failure and rollback diagnostics both translated");
             string incomplete = "설정이 완전히 끝나지 않았습니다. 원래대로 복구해 주세요. Chrome 실행 파일을 찾을 수 없습니다.";
             Check(AppText.Translate(incomplete) == "Setup is incomplete. Please restore the original connection. The Chrome executable could not be found.", "stored incomplete-state diagnostic translated recursively");
+            string migrationPath = @"C:\보관된 실행 파일의 지문이 변경되었습니다.\migration";
+            string migration = "자동 업그레이드를 완료하지 못해 이전 파일로 되돌렸습니다. 보존된 백업: " + migrationPath + " / 보관된 실행 파일의 지문이 변경되었습니다.";
+            Check(AppText.Translate(migration) == "Automatic upgrade failed and the previous files were restored. Preserved backup: " + migrationPath + " / A stored executable's fingerprint has changed.", "migration failure translates nested app diagnostic and preserves Korean backup path");
+            migration = "자동 업그레이드와 이전 파일 복구를 완료하지 못했습니다. 보존된 백업: " + migrationPath + " / 보관된 실행 파일의 지문이 변경되었습니다. / 복구: state.xml: 최초 백업과 현재 상태 파일이 일치하지 않습니다. / " + systemDetail;
+            Check(AppText.Translate(migration) == "Automatic upgrade and file rollback are incomplete. Preserved backup: " + migrationPath + " / A stored executable's fingerprint has changed. / Restore: state.xml: The original backup does not match the current state file. / " + systemDetail, "migration rollback translates filename diagnostics and preserves external OS details");
             Check(AppText.Translate("external " + prefix + path) == "external " + prefix + path, "unknown external message is never globally replaced");
             bool refused = false; try { AppText.Language = "fr"; } catch (ArgumentException) { refused = true; }
             Check(refused && AppText.Language == "en", "unsupported UI language does not change active language");

@@ -23,7 +23,7 @@ namespace SearchToChrome
                 TestActiveEngineChanges(); TestPreflight(); TestInstallerFailure();
                 TestPreferenceRollback(false, false); TestPreferenceRollback(false, true);
                 TestPreferenceRollback(true, false); TestPreferenceRollback(true, true);
-                TestRollbackFailures(); TestRestore(); TestRestoreFailures(); TestSharedMutex();
+                TestRollbackFailures(); TestRestore(); TestRestoreFailures(); TestUpdateChoices(); TestUpdateFailures(); TestRepairedIntentRollback(); TestSharedMutex();
                 Console.WriteLine("TOTAL " + passed + " PASS"); return 0;
             }
             catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
@@ -31,14 +31,16 @@ namespace SearchToChrome
 
         private sealed class FakeBackend : ConnectionSettings.IBackend
         {
-            public bool Active, Google, Held;
-            public string Chrome = OldChrome, Language = "ko", ReadError;
-            public int ApplyCount, RestoreCount, WriteCount;
+            public bool Active, ConfiguredIntent, Google, Held, UpdateBlocked;
+            public string Chrome = OldChrome, Language = "ko", ReadError, UpdateReadError;
+            public int ApplyCount, RestoreCount, WriteCount, UpdateCount;
             public readonly List<string> Calls = new List<string>();
             public readonly Dictionary<int, Exception> ApplyFailures = new Dictionary<int, Exception>();
             public readonly Dictionary<int, Exception> RestoreFailures = new Dictionary<int, Exception>();
             public readonly Dictionary<int, Exception> WriteFailures = new Dictionary<int, Exception>();
             public readonly HashSet<int> CommitBeforeWriteFailure = new HashSet<int>();
+            public readonly Dictionary<int, Exception> UpdateFailures = new Dictionary<int, Exception>();
+            public readonly HashSet<int> CommitBeforeUpdateFailure = new HashSet<int>();
             public IDisposable EnterOperation()
             {
                 if (Held) throw new Exception("fake lock already held");
@@ -54,19 +56,19 @@ namespace SearchToChrome
             public PreferencesSnapshot LoadPreferences()
             { Record("load"); return new PreferencesSnapshot { UseGoogle = Google, Language = Language, ReadError = ReadError }; }
             public InstallStatus GetStatus(string sid)
-            { Record("status"); return new InstallStatus { Applied = Active, CanApply = !Active, CanRestore = Active }; }
+            { Record("status"); return new InstallStatus { Applied = Active, Configured = Active || ConfiguredIntent, CanApply = !Active, CanRestore = Active || ConfiguredIntent }; }
             public string GetConfiguredChrome(string sid) { Record("chrome"); return Chrome; }
             public void ApplyConnection(string sid, string chromePath)
             {
                 Record("apply:" + chromePath); ApplyCount++;
                 Exception error; if (ApplyFailures.TryGetValue(ApplyCount, out error)) throw error;
-                Active = true; Chrome = chromePath;
+                Active = true; ConfiguredIntent = true; Chrome = chromePath;
             }
             public void RestoreConnection(string sid)
             {
                 Record("restore"); RestoreCount++;
                 Exception error; if (RestoreFailures.TryGetValue(RestoreCount, out error)) throw error;
-                Active = false;
+                Active = false; ConfiguredIntent = false;
             }
             public void SetUseGoogle(bool value)
             {
@@ -76,6 +78,17 @@ namespace SearchToChrome
                 { if (CommitBeforeWriteFailure.Contains(WriteCount)) Google = value; throw error; }
                 Google = value;
             }
+            public UpdateBlockStatus GetUpdateBlockStatus(string sid)
+            { Record("update-status"); return new UpdateBlockStatus { Blocked=UpdateBlocked, CanRestore=UpdateBlocked, ReadError=UpdateReadError }; }
+            public void ApplyUpdateBlock(string sid, bool blocked)
+            {
+                Record("update:"+blocked); UpdateCount++;
+                Exception error;
+                if(UpdateFailures.TryGetValue(UpdateCount,out error))
+                {if(CommitBeforeUpdateFailure.Contains(UpdateCount))UpdateBlocked=blocked;throw error;}
+                UpdateBlocked=blocked;
+            }
+            public void RestoreUpdateBlock(string sid) { ApplyUpdateBlock(sid,false); }
         }
 
         private static Exception Failure(Action action)
@@ -189,6 +202,63 @@ namespace SearchToChrome
                 ConnectionSettings.Restore(Sid, engineFailure);
                 Check(!engineFailure.Active && !engineFailure.Google && engineFailure.Language == "ko", "restore retry completes after Windows is already restored"); Released(engineFailure);
             }
+        }
+
+        private static void TestUpdateChoices()
+        {
+            foreach(bool google in new bool[]{false,true})
+            foreach(bool block in new bool[]{false,true})
+            {
+                FakeBackend backend=new FakeBackend {Language="en"};
+                ConnectionSettings.Apply(Sid,NewChrome,google,block,backend);
+                Check(backend.Active && backend.Google==google && backend.UpdateBlocked==block,"Connect commits both checkbox selections: "+google+"/"+block);
+                Check(backend.Calls.IndexOf("engine:"+google)<backend.Calls.IndexOf("update:"+block),"update policy follows engine commit");
+                ConnectionSettings.Restore(Sid,backend);
+                Check(!backend.Active && !backend.Google && !backend.UpdateBlocked && backend.Language=="en","Restore resets connection, engine and update choice");
+                Released(backend);
+            }
+            FakeBackend blocked=new FakeBackend {Active=true,UpdateBlocked=true};
+            ConnectionSettings.Apply(Sid,NewChrome,false,false,blocked);
+            Check(!blocked.UpdateBlocked && blocked.Active,"unchecked Connect restores earlier update configuration while retaining Chrome");
+        }
+
+        private static void TestUpdateFailures()
+        {
+            FakeBackend unreadable=new FakeBackend {Active=true,UpdateReadError="snapshot read failed"};
+            Failure(delegate{ConnectionSettings.Apply(Sid,NewChrome,true,true,unreadable);});
+            Check(unreadable.ApplyCount==0 && unreadable.WriteCount==0 && unreadable.UpdateCount==0,"unreadable update snapshot stops before mutation");
+            foreach(bool previousBlock in new bool[]{false,true})
+            foreach(bool committed in new bool[]{false,true})
+            {
+                FakeBackend backend=new FakeBackend {Active=true,Google=false,UpdateBlocked=previousBlock,Chrome=OldChrome};
+                backend.UpdateFailures[1]=new Exception("effective policy verification failed");
+                if(committed)backend.CommitBeforeUpdateFailure.Add(1);
+                Exception ex=Failure(delegate{ConnectionSettings.Apply(Sid,NewChrome,true,!previousBlock,backend);});
+                Check(ex.Message.Contains("were restored") && backend.Active && backend.Chrome==OldChrome,"failed update application preserves prior configured Chrome");
+                Check(!backend.Google && backend.UpdateBlocked==previousBlock && backend.Language=="ko","failed update application restores both preferences even after commit "+committed);
+                Released(backend);
+            }
+            FakeBackend rollback=new FakeBackend {Active=true};
+            rollback.UpdateFailures[1]=new Exception("block failed");rollback.UpdateFailures[2]=new Exception("unblock rollback failed");
+            Exception error=Failure(delegate{ConnectionSettings.Apply(Sid,NewChrome,true,true,rollback);});
+            Check(error.Message.Contains("Update setting rollback failed") && error.Message.Contains("incomplete"),"update rollback failure stays visible");
+            Check(!rollback.Google && rollback.Chrome==OldChrome,"other rollback steps still execute when update rollback fails");
+            FakeBackend restore=new FakeBackend {Active=true,Google=true,UpdateBlocked=true};
+            restore.UpdateFailures[1]=new Exception("original update policy restore failed");
+            error=Failure(delegate{ConnectionSettings.Restore(Sid,restore);});
+            Check(!restore.Active && restore.UpdateBlocked && restore.Google && error.Message.Contains("Run Restore original again"),"partial update restore preserves retry and reports failure");
+            ConnectionSettings.Restore(Sid,restore);
+            Check(!restore.UpdateBlocked && !restore.Google && !restore.Active,"restoring again finishes pending update and engine reset");
+        }
+
+        private static void TestRepairedIntentRollback()
+        {
+            FakeBackend backend=new FakeBackend {Active=false,ConfiguredIntent=true,Google=true,Chrome=OldChrome};
+            backend.UpdateFailures[1]=new Exception("block verification failed");
+            Failure(delegate{ConnectionSettings.Apply(Sid,NewChrome,false,true,backend);});
+            Check(backend.Active && backend.ConfiguredIntent && backend.Chrome==OldChrome && backend.RestoreCount==0,"repairable configured intent is not mistaken for an unconfigured connection during rollback");
+            Check(backend.Google && !backend.UpdateBlocked,"repaired intent rollback preserves previous engine and update state");
+            Released(backend);
         }
 
         private static void TestSharedMutex()

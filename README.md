@@ -1,12 +1,12 @@
 # CE Switch
 
-Open Windows taskbar web search results in **Chrome**, optionally switch **Bing to Google**, and restore the original connection with one button.
+Open Windows taskbar web search results in **Chrome**, optionally switch **Bing to Google**, block **Edge updates**, and restore the previous settings with one button.
 
 CE Switch is a small Windows desktop utility with a Korean/English interface. Settings remain active after you close the window; no tray app, background watcher, startup task, or process termination is required.
 
 ## Download
 
-**[Download CE Switch v1.0.5 for Windows x64](https://github.com/predellaki/CE-Switch/releases/download/v1.0.5/CE-Switch-v1.0.5-x64.exe)**
+**[Download CE Switch v1.1.0 for Windows x64](https://github.com/predellaki/CE-Switch/releases/download/v1.1.0/CE-Switch-v1.1.0-x64.exe)**
 
 Find the executable, checksum file, and release notes on the [Releases page](https://github.com/predellaki/CE-Switch/releases). Windows 11 x64, .NET Framework 4.8, Chrome, and Edge are required. Applying or restoring the connection requests administrator approval. This version targets a single Windows user; use administrator approval for that same account.
 
@@ -20,16 +20,16 @@ Microsoft explains how unsigned/new downloads can trigger this prompt in its [Sm
 
 ### SHA-256
 
-File: `CE-Switch-v1.0.5-x64.exe` — **733,184 bytes**
+File: `CE-Switch-v1.1.0-x64.exe` — **768,000 bytes**
 
 ```text
-14058C7AD58FE013B1DC1DEA892B48EC5322566E9DE0B420298F1B922092335B
+B69DC03EA3F3B7773FC41824E5873DEC4AEF9A9127A0C4DEAE073094991FD771
 ```
 
 Verify the downloaded file in PowerShell:
 
 ```powershell
-Get-FileHash -LiteralPath .\CE-Switch-v1.0.5-x64.exe -Algorithm SHA256
+Get-FileHash -LiteralPath .\CE-Switch-v1.1.0-x64.exe -Algorithm SHA256
 ```
 
 The same digest is provided in [SHA256SUMS](SHA256SUMS) and as a release attachment.
@@ -37,18 +37,21 @@ The same digest is provided in [SHA256SUMS](SHA256SUMS) and as a release attachm
 ## Use
 
 1. Run the executable.
-2. Select whether to include **Switch Bing searches to Google**.
-3. Click **Connect to Chrome** to apply your selection.
-4. Use **Restore previous settings** to undo the connection and Google redirection.
+2. Select **Switch Bing searches to Google** if you want Google results.
+3. Select **Block Edge automatic updates** if you want to prevent the Edge updater from replacing the search connection.
+4. Click **Connect to Chrome** to apply both choices and repair an interrupted connection.
+5. Use **Restore previous settings** to undo the connection, Google redirection, and CE Switch's update block.
 
 | Action | Result |
 |---|---|
-| Change the checkbox only | Selects an option; nothing is applied or saved yet. |
-| Check it, then click Connect to Chrome | Opens taskbar web searches in Chrome with Google results. |
-| Uncheck it, then click Connect to Chrome | Opens taskbar web searches in Chrome with the original Bing URL. |
-| Click Restore previous settings | Restores the original Windows connection and turns Google redirection off, regardless of the checkbox. |
+| Change either checkbox only | Selects an option; nothing is applied or saved yet. |
+| Google checked, then Connect | Opens taskbar web searches in Chrome with Google results. |
+| Google unchecked, then Connect | Opens taskbar web searches in Chrome with the original Bing URL. |
+| Update block checked, then Connect | Blocks Edge Stable's automatic and manual updater requests. |
+| Update block unchecked, then Connect | Restores the update settings saved before blocking; Chrome remains connected. |
+| Click Restore previous settings | Restores the original Windows connection and pre-block update settings, and turns Google redirection off, regardless of either checkbox. |
 
-The gray status box shows the **applied** state. A separate message identifies an unapplied selection. Changing the language or moving focus keeps that selection; closing the window discards unapplied changes. A successful restore clears the checkbox. If an operation fails, the UI reports it and allows restoration to be retried.
+The gray status box shows the **applied** state. A separate message identifies unapplied selections. Changing the language or moving focus keeps those selections; closing the window discards unapplied changes. A successful restore clears both checkboxes. If an operation fails, the UI reports it and allows restoration to be retried.
 
 Use the **한국어 / English** dropdown at the bottom right to change the interface language immediately. The language is remembered separately and survives restoration. Closing the window does not undo applied settings.
 
@@ -58,8 +61,13 @@ Use the **한국어 / English** dropdown at the bottom right to change the inter
 - Leaves the taskbar search panel, its preview results, and its “Web search · Edge” label unchanged. The selected browser and engine are used when the web result is opened.
 - Forwards ordinary Edge links and file requests to Edge. It does not replace the system's default browser for other applications.
 - Does not install a service or watch/kill processes. It does not register an interception rule for `msedge.exe`.
+- Update blocking targets Edge Stable's updater requests. WebView2's effective update policy and the shared updater's check interval/configuration-service behavior are checked for preservation. Edge startup/background entries remain unchanged.
 
-Applying settings stores the executable, a Microsoft-signed helper, and restoration records in `%ProgramFiles%\TaskbarWebSearch`. Preferences are stored under `HKCU\Software\TaskbarWebSearch\Preferences`. Restore undoes the owned connection changes and resets `UseGoogle` to false, while retaining the language and local restoration files. Keep those files until restoration is complete.
+Edge's update installer can delete a per-user search association. When that happens, Connect repairs the missing owned association while preserving the original restoration snapshot. Unrelated associations are not overwritten. An automatic upgrade from the exact published v1.0.5 executable is included; original installation files are retained in a protected sibling backup folder. This is not a general-purpose application updater.
+
+Blocking also blocks manually requested Edge updates through Edge Update. The checkbox does not block Windows Update, another browser channel, or a separate installer replacing Edge. Uncheck it and click Connect, or click Restore, to return to the previous update configuration.
+
+Applying settings stores the executable, a Microsoft-signed helper, and restoration records in `%ProgramFiles%\TaskbarWebSearch`. Preferences are stored under `HKCU\Software\TaskbarWebSearch\Preferences`; the original update-policy snapshot is stored under `HKCU\Software\TaskbarWebSearch\UpdateBlock`. Restore undoes the owned connection and update changes and resets `UseGoogle` to false, while retaining the language and restoration records. Keep those records until restoration is complete.
 
 ## Build and test
 
@@ -78,7 +86,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -StubPath 'D
 
 Local output goes to `artifacts\CE-Switch.exe`, with a build fingerprint alongside it. A local rebuild can have a different hash from the published executable; the download hash above identifies the exact release asset.
 
-The default test runner covers routing, preferences, installation snapshots, and coordinated apply/restore failure handling. It uses isolated test data and does not apply or restore the live browser connection. Test output is ignored by Git. See [validation](docs/VALIDATION.md) for the checks and their limits, and [implementation](docs/IMPLEMENTATION.md) for the routing and restoration design.
+The default test runner covers routing, preferences, installation snapshots/migration/repair, coordinated apply/restore failures, update policy transactions, and UI drafts/layout. It uses isolated test data and fake update backends; it does not change the live browser connection or update policies. Test output is ignored by Git. See [validation](docs/VALIDATION.md) for the checks and their limits, and [implementation](docs/IMPLEMENTATION.md) for the routing and restoration design.
 
 ## Credits
 

@@ -16,6 +16,8 @@ namespace SearchToChrome
     internal class InstallStatus
     {
         public bool Applied;
+        public bool Configured;
+        public bool NeedsRepair;
         public bool CanApply;
         public bool CanRestore;
         public string Message;
@@ -30,6 +32,7 @@ namespace SearchToChrome
         private static readonly string BackupPath = Path.Combine(Root, "backup.xml");
         private const string IfeoPath = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\ie_to_edge_stub.exe";
         private const string FilterName = "TaskbarWebSearch";
+        private const string SupportedPredecessorHash = "14058C7AD58FE013B1DC1DEA892B48EC5322566E9DE0B420298F1B922092335B";
 
         internal sealed class ValueSnapshot
         {
@@ -65,8 +68,7 @@ namespace SearchToChrome
                 {
                     CheckNoRootDebugger();
                     VerifyAssets(s);
-                    VerifyValues(s, true);
-                    return Status(true, false, true, "현재: Windows 웹 검색 → Chrome");
+                    return InspectActiveValues(s.Values, OpenHive);
                 }
                 if (s.Phase == "Restored")
                 {
@@ -87,9 +89,175 @@ namespace SearchToChrome
 
         public static string GetConfiguredChrome(string sid)
         {
-            InstallStatus status = GetStatus(sid);
-            if (!status.Applied) return null;
-            try { return LoadState().Chrome; } catch { return null; }
+            try
+            {
+                ValidateSid(sid);
+                State s = LoadState(); ValidateState(s, sid);
+                if (s.Phase != "Active") return null;
+                CheckNoRootDebugger(); VerifyAssets(s);
+                return ConfiguredChrome(s.Chrome, InspectActiveValues(s.Values, OpenHive));
+            }
+            catch { return null; }
+        }
+
+        internal static string ConfiguredChrome(string chrome, InstallStatus status)
+        { return status != null && status.Configured ? chrome : null; }
+
+        public static void UpgradeIfNeeded(string sid)
+        {
+            ValidateSid(sid); RequireAdministrator();
+            using (OperationLock operation = new OperationLock())
+            {
+                if (!Directory.Exists(Root)) return;
+                UpgradeFiles(Root, Assembly.GetExecutingAssembly().Location, HashBytes(ReadStub()), sid,
+                    SupportedPredecessorHash, delegate
+                    {
+                        State state = ReadXml(StatePath); ValidateState(state, sid);
+                        if (state.Phase == "Active") { CheckNoRootDebugger(); InspectActiveValues(state.Values, OpenHive); }
+                        else if (state.Phase == "Restored") { VerifyValues(state, false); CheckOwnedFilterAbsent(); }
+                        else throw new InvalidOperationException("이전 설정이 끝나지 않았습니다. 먼저 원래대로 복구해 주세요.");
+                    }, null);
+            }
+        }
+
+        // The production wrapper supplies the fixed release fingerprint and registry guard.
+        // Tests use the same file transaction with isolated files and simulated failures.
+        internal static string UpgradeFiles(string directory, string source, string embeddedStubHash, string sid,
+            string predecessorHash, Action verifyRegistry, Action<int> beforeReplace)
+        {
+            directory = Path.GetFullPath(directory); source = Path.GetFullPath(source);
+            CheckKnownFiles(directory);
+            State state = ReadXml(Path.Combine(directory, "state.xml")); ValidateState(state, sid);
+            VerifyBackup(state, Path.Combine(directory, "backup.xml"));
+            if (state.Phase != "Active" && state.Phase != "Restored")
+                throw new InvalidOperationException("이전 설정이 끝나지 않았습니다. 먼저 원래대로 복구해 주세요.");
+            if (embeddedStubHash != state.StubHash)
+                throw new InvalidOperationException("새 버전의 연결 구성요소가 기존 설치와 다릅니다. 자동 업그레이드를 중단했습니다.");
+            string sourceHash = HashFile(source);
+            VerifyOwnedAsset(source, sourceHash, false);
+            // Same-version Apply already recreates missing assets after a completed Restore.
+            // A predecessor migration still requires all four originals for its durable backup.
+            bool allowMissing = sourceHash == state.BinaryHash && state.Phase == "Restored";
+            VerifyOwnedAsset(Path.Combine(directory, "SearchToChrome.exe"), state.BinaryHash, allowMissing);
+            VerifyOwnedAsset(Path.Combine(directory, "ie_to_edge_stub.exe"), state.StubHash, allowMissing);
+            verifyRegistry();
+            if (sourceHash == state.BinaryHash) return null;
+            if (state.BinaryHash != predecessorHash)
+                throw new InvalidOperationException("자동 업그레이드가 지원되는 기존 CE Switch 버전이 아닙니다. 기존 파일을 보존했습니다.");
+
+            string[] names = { "SearchToChrome.exe", "state.xml", "backup.xml", "ie_to_edge_stub.exe" };
+            Dictionary<string, string> originalHashes = new Dictionary<string, string>();
+            foreach (string name in names) originalHashes.Add(name, HashFile(Path.Combine(directory, name)));
+            for (int i = 0; i < 3; i++) CheckReplaceable(Path.Combine(directory, names[i]));
+
+            string migration = Path.Combine(Path.GetDirectoryName(directory), Path.GetFileName(directory) + "-migration-" + Guid.NewGuid().ToString("N"));
+            if (Directory.Exists(migration) || File.Exists(migration)) throw new IOException("업그레이드 백업 폴더가 이미 존재합니다.");
+            Directory.CreateDirectory(migration);
+            string original = Path.Combine(migration, "original"), staged = Path.Combine(migration, "staged"), pending = Path.Combine(migration, "pending");
+            Directory.CreateDirectory(original); Directory.CreateDirectory(staged); Directory.CreateDirectory(pending);
+            foreach (string name in names)
+            {
+                CopyDurable(Path.Combine(directory, name), Path.Combine(original, name));
+                VerifyOwnedAsset(Path.Combine(original, name), originalHashes[name], false);
+            }
+            CopyDurable(source, Path.Combine(staged, names[0]));
+            VerifyOwnedAsset(Path.Combine(staged, names[0]), sourceHash, false);
+            for (int i = 1; i < 3; i++) StageBinaryHash(Path.Combine(original, names[i]), Path.Combine(staged, names[i]), sourceHash);
+            State stagedState = ReadXml(Path.Combine(staged, "state.xml")); ValidateState(stagedState, sid);
+            VerifyBackup(stagedState, Path.Combine(staged, "backup.xml"));
+            Dictionary<string, string> nextHashes = new Dictionary<string, string>(originalHashes);
+            for (int i = 0; i < 3; i++)
+            {
+                nextHashes[names[i]] = HashFile(Path.Combine(staged, names[i]));
+                CopyDurable(Path.Combine(staged, names[i]), Path.Combine(pending, names[i]));
+                VerifyOwnedAsset(Path.Combine(pending, names[i]), nextHashes[names[i]], false);
+            }
+
+            List<string> committed = new List<string>();
+            Dictionary<string, string> currentHashes = new Dictionary<string, string>(originalHashes);
+            try
+            {
+                verifyRegistry();
+                for (int i = 0; i < 3; i++)
+                {
+                    if (beforeReplace != null) beforeReplace(i);
+                    VerifyMigrationFiles(directory, currentHashes);
+                    string name = names[i];
+                    VerifyOwnedAsset(Path.Combine(original, name), originalHashes[name], false);
+                    VerifyOwnedAsset(Path.Combine(pending, name), nextHashes[name], false);
+                    File.Replace(Path.Combine(pending, name), Path.Combine(directory, name), null);
+                    committed.Add(name); currentHashes[name] = nextHashes[name];
+                    VerifyOwnedAsset(Path.Combine(directory, name), nextHashes[name], false);
+                }
+                VerifyMigrationFiles(directory, nextHashes);
+                return migration;
+            }
+            catch (Exception failure)
+            {
+                List<string> rollbackErrors = new List<string>();
+                for (int i = committed.Count - 1; i >= 0; i--)
+                {
+                    string name = committed[i];
+                    try
+                    {
+                        VerifyOwnedAsset(Path.Combine(directory, name), nextHashes[name], false);
+                        VerifyOwnedAsset(Path.Combine(original, name), originalHashes[name], false);
+                        string rollback = Path.Combine(migration, "rollback-" + name);
+                        CopyDurable(Path.Combine(original, name), rollback);
+                        VerifyOwnedAsset(rollback, originalHashes[name], false);
+                        File.Replace(rollback, Path.Combine(directory, name), null);
+                        VerifyOwnedAsset(Path.Combine(directory, name), originalHashes[name], false);
+                    }
+                    catch (Exception ex) { rollbackErrors.Add(name + ": " + ex.Message); }
+                }
+                try { VerifyMigrationFiles(directory, originalHashes); }
+                catch (Exception ex) { rollbackErrors.Add(ex.Message); }
+                if (rollbackErrors.Count != 0)
+                    throw new InvalidOperationException("자동 업그레이드와 이전 파일 복구를 완료하지 못했습니다. 보존된 백업: " + migration + " / " + failure.Message + " / 복구: " + String.Join(" / ", rollbackErrors.ToArray()), failure);
+                throw new InvalidOperationException("자동 업그레이드를 완료하지 못해 이전 파일로 되돌렸습니다. 보존된 백업: " + migration + " / " + failure.Message, failure);
+            }
+        }
+
+        private static void VerifyMigrationFiles(string directory, IDictionary<string, string> hashes)
+        {
+            CheckKnownFiles(directory);
+            foreach (KeyValuePair<string, string> item in hashes) VerifyOwnedAsset(Path.Combine(directory, item.Key), item.Value, false);
+        }
+
+        private static void CheckReplaceable(string path)
+        {
+            try { using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { } }
+            catch (IOException ex) { throw new InvalidOperationException("설치 파일을 교체할 수 없습니다. 실행 중인 이전 CE Switch를 닫고 다시 눌러 주세요. " + path, ex); }
+        }
+
+        private static void CopyDurable(string source, string destination)
+        {
+            using (FileStream input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read))
+            using (FileStream output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            { input.CopyTo(output); output.Flush(true); }
+        }
+
+        private static XmlDocument ReadMigrationXml(string path)
+        {
+            XmlDocument doc = new XmlDocument(); doc.XmlResolver = null;
+            using (XmlReader reader = XmlReader.Create(path, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = 1024 * 1024 })) doc.Load(reader);
+            return doc;
+        }
+
+        private static void StageBinaryHash(string original, string staged, string binaryHash)
+        {
+            XmlDocument doc = ReadMigrationXml(original);
+            doc.DocumentElement.SetAttribute("BinaryHash", binaryHash);
+            using (FileStream output = new FileStream(staged, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                using (XmlWriter writer = XmlWriter.Create(output, new XmlWriterSettings { Encoding = new UTF8Encoding(false), Indent = true, CloseOutput = false })) doc.Save(writer);
+                output.Flush(true);
+            }
+            XmlDocument recorded = ReadMigrationXml(original), changed = ReadMigrationXml(staged);
+            if (changed.DocumentElement.GetAttribute("BinaryHash") != binaryHash) throw new InvalidOperationException("업그레이드 파일의 지문을 확인하지 못했습니다.");
+            changed.DocumentElement.SetAttribute("BinaryHash", recorded.DocumentElement.GetAttribute("BinaryHash"));
+            if (changed.DocumentElement.OuterXml != recorded.DocumentElement.OuterXml)
+                throw new InvalidOperationException("업그레이드 준비 중 기존 설정이 달라졌습니다. 설치 파일을 보존했습니다.");
         }
 
         public static void Apply(string sid, string chromePath)
@@ -124,8 +292,10 @@ namespace SearchToChrome
                     if (s.Phase == "Active")
                     {
                         CheckNoRootDebugger();
-                        VerifyValues(s, true);
-                        s.Chrome = chromePath; SaveState(s); return;
+                        ReapplyActive(s.Values, s.Chrome, chromePath, OpenHive,
+                            delegate(string chrome) { s.Chrome = chrome; SaveState(s); },
+                            delegate { CheckNoRootDebugger(); VerifyAssets(s); }, NotifyAssociations);
+                        return;
                     }
                     if (s.Phase != "Restored") throw new InvalidOperationException("이전 설정이 끝나지 않았습니다. 먼저 원래대로 복구해 주세요.");
                     VerifyValues(s, false); CheckNewInstall(sid);
@@ -242,10 +412,112 @@ namespace SearchToChrome
         }
 
         internal static void WriteDesired(RegistryKey hive, ValueSnapshot s)
+        { WriteDesired(hive, s, null); }
+
+        private static void WriteDesired(RegistryKey hive, ValueSnapshot s, Action written)
         {
             if (!Matches(hive, s, false)) throw new InvalidOperationException("적용 직전에 설정이 변경되었습니다: " + s.Path);
-            using (RegistryKey key = hive.CreateSubKey(s.Path)) { key.SetValue(s.Name, Decode(s.DesiredKind, s.DesiredData), s.DesiredKind); key.Flush(); }
+            using (RegistryKey key = hive.CreateSubKey(s.Path))
+            {
+                key.SetValue(s.Name, Decode(s.DesiredKind, s.DesiredData), s.DesiredKind);
+                // Record the successful mutation before Flush/readback can fail.
+                if (written != null) written();
+                key.Flush();
+            }
             if (!Matches(hive, s, true)) throw new InvalidOperationException("설정 기록을 확인하지 못했습니다: " + s.Path);
+        }
+
+        internal static InstallStatus InspectActiveValues(IList<ValueSnapshot> values, Func<string, RegistryKey> openHive)
+        {
+            if (values == null || values.Count != 5) throw new InvalidOperationException("상태 파일의 형식을 확인할 수 없습니다.");
+            bool needsRepair = false, foreignAssociation = false;
+            for (int i = 0; i < values.Count; i++)
+                using (RegistryKey hive = openHive(values[i].Hive))
+                {
+                    ValueSnapshot value = values[i];
+                    ValueSnapshot current = CaptureValue(hive, value.Path, value.Name, Decode(value.DesiredKind, value.DesiredData), value.DesiredKind);
+                    if (CapturedMatches(current, value, true)) continue;
+                    if (i >= 2) throw new InvalidOperationException("저장된 상태와 Windows 설정이 다릅니다: " + value.Path + " [" + value.Name + "]");
+                    needsRepair = true;
+                    if (current.Existed && !CapturedMatches(current, value, false)) foreignAssociation = true;
+                }
+            InstallStatus status = Status(!needsRepair, needsRepair && !foreignAssociation, true,
+                foreignAssociation ? "Chrome 연결 설정은 보존되어 있지만 다른 프로그램이 연결 값을 변경했습니다. 변경된 값을 확인해 주세요." :
+                needsRepair ? "현재: Chrome 연결 복구 필요 · Chrome로 연결을 눌러 연결을 다시 적용해 주세요." :
+                "현재: Windows 웹 검색 → Chrome");
+            status.Configured = true; status.NeedsRepair = needsRepair;
+            return status;
+        }
+
+        private static bool CapturedMatches(ValueSnapshot current, ValueSnapshot expected, bool desired)
+        {
+            if (!desired && !expected.Existed) return !current.Existed;
+            return current.Existed && current.Kind == (desired ? expected.DesiredKind : expected.Kind) &&
+                current.Data == (desired ? expected.DesiredData : expected.Data);
+        }
+
+        // Active intent and its original snapshot remain intact throughout repair.
+        // Test callers provide an isolated registry hive and state persistence boundary.
+        internal static void ReapplyActive(IList<ValueSnapshot> values, string previousChrome, string chrome,
+            Func<string, RegistryKey> openHive, Action<string> saveChrome, Action verifyOwnedState, Action notify)
+        {
+            verifyOwnedState();
+            EnsureReapplyAllowed(values, openHive);
+            List<ValueSnapshot> operationStart = new List<ValueSnapshot>();
+            // A deleted value is repairable even when it existed before installation.
+            // Preserve that current absence separately from the immutable initial backup.
+            for (int i = 0; i < 2; i++)
+                using (RegistryKey hive = openHive(values[i].Hive))
+                {
+                    ValueSnapshot target = values[i];
+                    ValueSnapshot before = CaptureValue(hive, target.Path, target.Name, Decode(target.DesiredKind, target.DesiredData), target.DesiredKind);
+                    before.Hive = target.Hive;
+                    if (before.Existed && !CapturedMatches(before, target, true) && !CapturedMatches(before, target, false))
+                        throw new InvalidOperationException("다른 프로그램이 연결 값을 변경했습니다. 기존 값을 덮어쓰지 않습니다.");
+                    operationStart.Add(before);
+                }
+            List<ValueSnapshot> changed = new List<ValueSnapshot>();
+            bool saveAttempted = false;
+            try
+            {
+                for (int i = 0; i < 2; i++)
+                {
+                    verifyOwnedState();
+                    EnsureReapplyAllowed(values, openHive);
+                    ValueSnapshot value = operationStart[i];
+                    using (RegistryKey hive = openHive(value.Hive))
+                    {
+                        if (CapturedMatches(value, value, true)) continue;
+                        WriteDesired(hive, value, delegate { changed.Add(value); });
+                    }
+                }
+                verifyOwnedState();
+                if (!InspectActiveValues(values, openHive).Applied)
+                    throw new InvalidOperationException("연결 복구 결과를 확인하지 못했습니다.");
+                saveAttempted = true; saveChrome(chrome);
+                if (changed.Count != 0) notify();
+            }
+            catch (Exception failure)
+            {
+                List<string> errors = new List<string>();
+                for (int i = changed.Count - 1; i >= 0; i--)
+                    try { using (RegistryKey hive = openHive(changed[i].Hive)) RestoreValue(hive, changed[i]); }
+                    catch (Exception ex) { errors.Add(ex.Message); }
+                if (saveAttempted)
+                    try { saveChrome(previousChrome); } catch (Exception ex) { errors.Add(ex.Message); }
+                if (changed.Count != 0)
+                    try { notify(); } catch (Exception ex) { errors.Add(ex.Message); }
+                if (errors.Count != 0)
+                    throw new InvalidOperationException("Chrome 연결을 다시 적용하지 못했고 이번 변경의 복구가 끝나지 않았습니다. 최초 백업과 다른 프로그램의 값은 보존했습니다. " + failure.Message + " / 복구: " + String.Join(" / ", errors.ToArray()), failure);
+                throw new InvalidOperationException("Chrome 연결을 다시 적용하지 못해 이번 변경을 이전 상태로 되돌렸습니다. " + failure.Message, failure);
+            }
+        }
+
+        private static void EnsureReapplyAllowed(IList<ValueSnapshot> values, Func<string, RegistryKey> openHive)
+        {
+            InstallStatus status = InspectActiveValues(values, openHive);
+            if (!status.Applied && !status.CanApply)
+                throw new InvalidOperationException("다른 프로그램이 연결 값을 변경했습니다. 기존 값을 덮어쓰지 않습니다.");
         }
 
         internal static void RestoreValue(RegistryKey hive, ValueSnapshot s)
@@ -387,9 +659,12 @@ namespace SearchToChrome
         }
 
         private static void CheckKnownFiles()
+        { CheckKnownFiles(Root); }
+
+        private static void CheckKnownFiles(string directory)
         {
-            if ((File.GetAttributes(Root) & FileAttributes.ReparsePoint) != 0) throw new InvalidOperationException("설치 위치가 다른 폴더로 연결되어 있습니다.");
-            foreach (string path in Directory.GetFileSystemEntries(Root))
+            if ((File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0) throw new InvalidOperationException("설치 위치가 다른 폴더로 연결되어 있습니다.");
+            foreach (string path in Directory.GetFileSystemEntries(directory))
             {
                 string n = Path.GetFileName(path);
                 if (n != "SearchToChrome.exe" && n != "ie_to_edge_stub.exe" && n != "state.xml" && n != "backup.xml")
@@ -400,8 +675,11 @@ namespace SearchToChrome
         }
 
         private static void VerifyBackup(State s)
+        { VerifyBackup(s, BackupPath); }
+
+        private static void VerifyBackup(State s, string backupPath)
         {
-            State backup = ReadXml(BackupPath); ValidateState(backup, s.Sid);
+            State backup = ReadXml(backupPath); ValidateState(backup, s.Sid);
             if (backup.Id != s.Id || backup.BinaryHash != s.BinaryHash || backup.StubHash != s.StubHash || BackupSignature(backup) != BackupSignature(s))
                 throw new InvalidOperationException("최초 백업과 현재 상태 파일이 일치하지 않습니다.");
         }

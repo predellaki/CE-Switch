@@ -24,7 +24,8 @@ namespace SearchToChrome
         {
             internal string Korean, English;
             // 0: keep appended technical data verbatim; 1: appended app diagnostic;
-            // 2: known installer failure + optional rollback diagnostic.
+            // 2: known installer failure + optional rollback diagnostic;
+            // 3: migration backup path + failure and optional file rollback diagnostics.
             internal int Tail;
             internal Translation(string korean, string english, int tail)
             { Korean = korean; English = english; Tail = tail; }
@@ -34,11 +35,25 @@ namespace SearchToChrome
         {
             new Translation("현재: 원래 연결 · Chrome로 연결할 수 있습니다.", "Current: original connection · Ready to connect to Chrome.", 0),
             new Translation("현재: Windows 웹 검색 → Chrome", "Current: Windows web search → Chrome", 0),
+            new Translation("현재: Chrome 연결 복구 필요 · Chrome로 연결을 눌러 연결을 다시 적용해 주세요.", "Current: Chrome connection needs repair. Click Connect to Chrome to reapply it.", 0),
+            new Translation("Chrome 연결 설정은 보존되어 있지만 다른 프로그램이 연결 값을 변경했습니다. 변경된 값을 확인해 주세요.", "The Chrome configuration is preserved, but another program changed an association. Review the changed value.", 0),
+            new Translation("연결 복구 결과를 확인하지 못했습니다.", "The repaired connection could not be verified.", 0),
+            new Translation("Chrome 연결을 다시 적용하지 못했고 이번 변경의 복구가 끝나지 않았습니다. 최초 백업과 다른 프로그램의 값은 보존했습니다. ", "Reapplying Chrome failed and rollback is incomplete. The original backup and values owned by other programs were preserved. ", 2),
+            new Translation("Chrome 연결을 다시 적용하지 못해 이번 변경을 이전 상태로 되돌렸습니다. ", "Reapplying Chrome failed. This operation's changes were rolled back. ", 1),
+            new Translation("다른 프로그램이 연결 값을 변경했습니다. 기존 값을 덮어쓰지 않습니다.", "Another program changed an association. The existing value will not be overwritten.", 0),
             new Translation("현재: 원래 연결로 복구됨", "Current: original connection restored", 0),
             new Translation("설정이 완전히 끝나지 않았습니다. 원래대로 복구해 주세요.", "Setup is incomplete. Please restore the original connection.", 2),
             new Translation("상태 확인 필요: ", "Status needs attention: ", 1),
             new Translation("Chrome 실행 파일을 찾을 수 없습니다.", "The Chrome executable could not be found.", 0),
             new Translation("다른 버전의 실행 파일이 이미 보관되어 있습니다. 이 버전은 기존 파일을 덮어쓰지 않습니다.", "A different version is already stored. This version will not overwrite the existing files.", 0),
+            new Translation("새 버전의 연결 구성요소가 기존 설치와 다릅니다. 자동 업그레이드를 중단했습니다.", "The new connection component differs from the installed one. Automatic upgrade was stopped.", 0),
+            new Translation("자동 업그레이드가 지원되는 기존 CE Switch 버전이 아닙니다. 기존 파일을 보존했습니다.", "This installed CE Switch version cannot be upgraded automatically. Existing files were preserved.", 0),
+            new Translation("업그레이드 백업 폴더가 이미 존재합니다.", "The upgrade backup folder already exists.", 0),
+            new Translation("자동 업그레이드와 이전 파일 복구를 완료하지 못했습니다. 보존된 백업: ", "Automatic upgrade and file rollback are incomplete. Preserved backup: ", 3),
+            new Translation("자동 업그레이드를 완료하지 못해 이전 파일로 되돌렸습니다. 보존된 백업: ", "Automatic upgrade failed and the previous files were restored. Preserved backup: ", 3),
+            new Translation("설치 파일을 교체할 수 없습니다. 실행 중인 이전 CE Switch를 닫고 다시 눌러 주세요. ", "An installation file could not be replaced. Close the running older CE Switch and try again. ", 0),
+            new Translation("업그레이드 파일의 지문을 확인하지 못했습니다.", "The upgrade file fingerprint could not be verified.", 0),
+            new Translation("업그레이드 준비 중 기존 설정이 달라졌습니다. 설치 파일을 보존했습니다.", "Existing settings changed while preparing the upgrade. Installation files were preserved.", 0),
             new Translation("이전 설정이 끝나지 않았습니다. 먼저 원래대로 복구해 주세요.", "The previous setup is incomplete. Restore the original connection first.", 0),
             new Translation("연결 적용 중 문제가 발생했고 복구가 끝나지 않았습니다. 백업은 보존되어 있습니다. ", "Applying the connection failed, and rollback is incomplete. The backup has been preserved. ", 2),
             new Translation("연결을 적용하지 못해 Windows 설정을 원래 상태로 되돌렸습니다. ", "The connection could not be applied. Windows settings were restored to their original state. ", 1),
@@ -103,6 +118,7 @@ namespace SearchToChrome
                 string remainder = message.Substring(entry.Korean.Length);
                 if (entry.Tail == 1) remainder = TranslateEnglish(remainder, depth + 1);
                 else if (entry.Tail == 2) remainder = TranslateRecoveryDetails(remainder, depth + 1);
+                else if (entry.Tail == 3) remainder = TranslateMigrationDetails(remainder, depth + 1);
                 return entry.English + remainder;
             }
             // Unknown messages are OS/external details. Never rewrite their paths or text.
@@ -115,6 +131,28 @@ namespace SearchToChrome
             int split = message.LastIndexOf(separator, StringComparison.Ordinal);
             if (split < 0) return TranslateEnglish(message, depth + 1);
             return TranslateEnglish(message.Substring(0, split), depth + 1) + " / Restore: " + TranslateEnglish(message.Substring(split + separator.Length), depth + 1);
+        }
+
+        private static string TranslateMigrationDetails(string message, int depth)
+        {
+            // UpgradeFiles produces a normalized Windows path first. Preserve it verbatim.
+            int pathEnd = message.IndexOf(" / ", StringComparison.Ordinal);
+            if (pathEnd < 0) return message;
+            string path = message.Substring(0, pathEnd + 3);
+            string details = message.Substring(pathEnd + 3);
+            const string separator = " / 복구: ";
+            int split = details.IndexOf(separator, StringComparison.Ordinal);
+            if (split < 0) return path + TranslateEnglish(details, depth + 1);
+            string[] rollbacks = details.Substring(split + separator.Length).Split(new[] { " / " }, StringSplitOptions.None);
+            string[] files = { "SearchToChrome.exe", "state.xml", "backup.xml", "ie_to_edge_stub.exe" };
+            for (int i = 0; i < rollbacks.Length; i++)
+            {
+                string prefix = "";
+                foreach (string file in files)
+                    if (rollbacks[i].StartsWith(file + ": ", StringComparison.Ordinal)) { prefix = file + ": "; break; }
+                rollbacks[i] = prefix + TranslateEnglish(rollbacks[i].Substring(prefix.Length), depth + 1);
+            }
+            return path + TranslateEnglish(details.Substring(0, split), depth + 1) + " / Restore: " + String.Join(" / ", rollbacks);
         }
     }
 }
